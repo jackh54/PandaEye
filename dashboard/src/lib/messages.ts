@@ -6,6 +6,7 @@ import type { Flash } from "../views/layout";
 const OK = new Map<string, string>(Object.entries({
   confirmed: "Verdict confirmed and labelled as cheating.",
   overturned: "Verdict overturned. If the ban was executed, an unban is pending until the server acknowledges it.",
+  review_skipped: "Player hidden from the review queue for 7 days.",
   appeal_accepted: "Appeal accepted: the verdict was overturned.",
   appeal_denied: "Appeal denied.",
   settings_saved: "Settings saved and pushed to connected servers.",

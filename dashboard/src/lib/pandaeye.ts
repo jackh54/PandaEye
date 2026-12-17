@@ -412,6 +412,24 @@ export function toBan(v: unknown): Ban {
   };
 }
 
+// ---- review queue ------------------------------------------------------------------------------------
+
+export interface ReviewItem {
+  verdict: Verdict;
+  combatChecks: string[];
+  playerVerdicts7d: number;
+}
+
+/** Wire shape: {verdict: <verdict object>, combat_checks: [..], player_verdicts_7d: n}. */
+export function toReviewItem(v: unknown): ReviewItem {
+  const o = obj(v);
+  return {
+    verdict: toVerdict(o.verdict),
+    combatChecks: strings(jsonish(pick(o, "combat_checks", "combatChecks")), 128),
+    playerVerdicts7d: num(pick(o, "player_verdicts_7d", "playerVerdicts7d")),
+  };
+}
+
 // ---- appeals -----------------------------------------------------------------------------------------
 
 export interface Appeal {
@@ -728,6 +746,12 @@ export class PandaEyeApi {
   }
   async overturnVerdict(id: string, note: string): Promise<void> {
     await this.client.post(`/api/v1/verdicts/${encodeURIComponent(id)}/overturn`, note ? { note } : {});
+  }
+  async reviewQueue(limit: number): Promise<ReviewItem[]> {
+    return listFrom(await this.client.get("/api/v1/review/queue", { limit }), "items").slice(0, 100).map(toReviewItem);
+  }
+  async skipReview(player: string, days: number, note: string): Promise<void> {
+    await this.client.post("/api/v1/review/skip", note ? { player, days, note } : { player, days });
   }
   async clip(id: string): Promise<unknown> {
     return this.client.get(`/api/v1/clips/${encodeURIComponent(id)}`);

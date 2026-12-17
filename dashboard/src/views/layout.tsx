@@ -32,6 +32,7 @@ const NAV: NavItem[] = [
   { href: "/", key: "overview", label: "Overview" },
   { href: "/servers", key: "servers", label: "Servers" },
   { href: "/verdicts", key: "verdicts", label: "Verdicts" },
+  { href: "/review", key: "review", label: "Review", perm: "verdicts:decide" },
   { href: "/players", key: "players", label: "Players" },
   { href: "/bans", key: "bans", label: "Bans" },
   { href: "/appeals", key: "appeals", label: "Appeals" },

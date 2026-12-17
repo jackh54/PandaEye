@@ -30,6 +30,7 @@ import { AppealsPage, BansPage } from "../views/pages/moderation";
 import { OverviewPage, ServersPage, UsagePage, type Section } from "../views/pages/overview";
 import { PlayerPage, PlayersPage } from "../views/pages/players";
 import { ChecksPage, SettingsPage } from "../views/pages/settings";
+import { ReviewPage, REVIEW_LIMIT, REVIEW_SKIP_DAYS } from "../views/pages/review";
 import { VerdictPage, VerdictsPage, type VerdictFilterForm } from "../views/pages/verdicts";
 
 async function settle<T>(p: Promise<T>): Promise<Section<T>> {
@@ -182,7 +183,7 @@ export function dashboardRoutes(): Hono<AppEnv> {
     const verdict = await c.get("api").verdict(id);
     const requested = c.req.query("clip");
     const clip = requested && verdict.clipIds.includes(requested) ? requested : (verdict.clipIds[0] ?? "");
-    return c.html(<VerdictPage nonce={c.get("nonce")} session={c.get("session")!} verdict={verdict} clip={clip} flash={flash(c)} />);
+    return c.html(<VerdictPage nonce={c.get("nonce")} session={c.get("session")!} verdict={verdict} clip={clip} fromReview={c.req.query("from") === "review"} flash={flash(c)} />);
   });
 
   /** JSON proxy for the replay viewer: API GET /api/v1/clips/{clipId}. */
@@ -219,9 +220,30 @@ export function dashboardRoutes(): Hono<AppEnv> {
       }
       const ok = action === "confirm" ? "confirmed" : "overturned";
       if (field(body, "return") === "/bans") return c.redirect(`/bans?ok=${ok}`, 303);
+      if (field(body, "from") === "review") return c.redirect(`/review?ok=${ok}`, 303);
       return c.redirect(`/verdicts/${encodeURIComponent(id)}?ok=${ok}`, 303);
     });
   }
+
+  // ---- review queue -----------------------------------------------------------------------------
+
+  r.get("/review", requirePerm("verdicts:decide"), async (c) => {
+    const items = await c.get("api").reviewQueue(REVIEW_LIMIT);
+    return c.html(<ReviewPage nonce={c.get("nonce")} session={c.get("session")!} items={items} flash={flash(c)} />);
+  });
+
+  r.post("/review/skip", requirePerm("verdicts:decide"), async (c) => {
+    const body = await c.req.parseBody();
+    const player = field(body, "player");
+    if (!isUuid(player)) return c.redirect("/review?err=invalid", 303);
+    try {
+      await c.get("api").skipReview(player.toLowerCase(), REVIEW_SKIP_DAYS, "");
+    } catch (e) {
+      if (isClientError(e)) return rejected(c, e);
+      throw e;
+    }
+    return c.redirect("/review?ok=review_skipped", 303);
+  });
 
   // ---- players ----------------------------------------------------------------------------------
 

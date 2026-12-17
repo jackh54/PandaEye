@@ -413,7 +413,7 @@ export function ReplayViewer(props: { verdictId: string; clipIds: string[]; clip
   );
 }
 
-export function VerdictPage(props: { nonce: string; session: Session; verdict: Verdict; clip: string; flash?: Flash | null }) {
+export function VerdictPage(props: { nonce: string; session: Session; verdict: Verdict; clip: string; fromReview?: boolean; flash?: Flash | null }) {
   const v = props.verdict;
   const staff = can(props.session.user.role, "verdicts:decide");
   // Staff may confirm what LiteBans confirmed, or overturn again what it overturned: it becomes their decision, which a
@@ -424,6 +424,11 @@ export function VerdictPage(props: { nonce: string; session: Session; verdict: V
     staff && (v.status === "open" || v.status === "confirmed" || (v.status === "overturned" && byLiteBans)) && v.action !== "unban" && v.action !== "unmitigate";
   return (
     <Layout title={`Verdict ${shortId(v.id)}`} nonce={props.nonce} session={props.session} active="verdicts" flash={props.flash} scripts={["/static/replay.js"]}>
+      {props.fromReview ? (
+        <p>
+          <a href="/review">← Back to review queue</a>
+        </p>
+      ) : null}
       <div class="page-header">
         <h1>
           <ActionBadge action={v.action} /> <span>{v.playerName || shortId(v.playerUuid, 13) || "Unknown player"}</span>
@@ -548,6 +553,7 @@ export function VerdictPage(props: { nonce: string; session: Session; verdict: V
               ) : null}
               <form method="post" action={`/verdicts/${seg(v.id)}/confirm`} class="stack">
                 <Csrf token={props.session.csrf} />
+                {props.fromReview ? <input type="hidden" name="from" value="review" /> : null}
                 <label>
                   Note (optional)
                   <input name="note" maxlength={500} />
@@ -558,6 +564,7 @@ export function VerdictPage(props: { nonce: string; session: Session; verdict: V
               </form>
               <form method="post" action={`/verdicts/${seg(v.id)}/overturn`} class="stack">
                 <Csrf token={props.session.csrf} />
+                {props.fromReview ? <input type="hidden" name="from" value="review" /> : null}
                 <label>
                   Note (optional)
                   <input name="note" maxlength={500} />
