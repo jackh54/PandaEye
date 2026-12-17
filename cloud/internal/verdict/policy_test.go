@@ -35,12 +35,21 @@ func expect(t *testing.T, step string, fx effects, want ...pb.Action) {
 func ladderSequence(h *harness, tp *tplayer) []effects {
 	return []effects{
 		h.apply(tp.marker(pb.SessionMarker_KIND_JOIN)),
-		h.apply(tp.signal("killaura.hitbox", 20)),                            // S 20: ALERT
-		h.apply(tp.signal("reach.distance", 20)),                             // S 40: MITIGATE
-		h.apply(tp.signal("reach.distance", 60)),                             // S 100, 2 families: KICK
-		h.apply(tp.signal("killaura.noswing", 80, withClip("clip-noswing"))), // S 180, clip: BAN
+		h.apply(tp.signal("killaura.noswing", 22)),                           // S 22: ALERT
+		h.apply(tp.signal("movement.speed", 18, local())),                    // S 40: MITIGATE
+		h.apply(tp.signal("killaura.noswing", 58, withClip("clip-noswing"))), // S 98, 2 enforcing checks: KICK
+		h.apply(tp.signal("movement.fly", 60, local())),                      // S 158, clip: BAN
 		h.apply(tp.signal("killaura.noswing", 10)),                           // nothing new this session
 	}
+}
+
+// banSequence earns a BAN from enforcing checks alone (S 190, clip on the last signal) and returns
+// the effects of that last signal.
+func banSequence(h *harness, tp *tplayer) effects {
+	h.apply(tp.signal("movement.fly", 60, local()))
+	h.apply(tp.signal("movement.speed", 50, local()))
+	h.apply(tp.signal("protocol.abilities", 30, local()))
+	return h.apply(tp.signal("killaura.noswing", 80, withClip("c")))
 }
 
 func TestActionLadder(t *testing.T) {
@@ -82,13 +91,16 @@ func TestActionLadder(t *testing.T) {
 	expect(t, "re-alert", h.apply(tp.signal("aim.snap", 50)), aA)
 }
 
-func TestKickNeedsTwoFamilies(t *testing.T) {
+func TestKickNeedsTwoEnforcingChecks(t *testing.T) {
 	h := newHarness(t)
-	tp := h.player(h.tenant())
+	tp := h.player(h.tenant(func(s *stream.TenantSettings) { s.Leniency = 1 }))
 	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
-	expect(t, "one family", h.apply(tp.signal("killaura.noswing", 80)), aA, aM) // S 80
-	expect(t, "still one family", h.apply(tp.signal("killaura.hitbox", 40)))    // S 120 >= KICK, 1 family
-	expect(t, "second family", h.apply(tp.signal("aim.snap", 5)), aK)           // aim 5
+	expect(t, "one enforcing check", h.apply(tp.signal("killaura.noswing", 80)), aA, aM)
+	expect(t, "non-enforcing checks add score only", h.apply(tp.signal("reach.distance", 80)))
+	if sc := h.score(tp); sc.EnforcingS < ThresholdsFor(1).Kick || sc.EnforcingOver5 != 1 {
+		t.Fatalf("setup: %+v", sc)
+	}
+	expect(t, "second enforcing check", h.apply(tp.signal("movement.speed", 5, local())), aK)
 }
 
 func TestShadowVerdictsWhenFlagsForbid(t *testing.T) {
@@ -129,7 +141,8 @@ func TestShadowVerdictsWhenFlagsForbid(t *testing.T) {
 	}
 }
 
-func TestCertainCheckBansAlone(t *testing.T) {
+// A certain check is not enforcing, so the certain-check BAN path is off: protocol.pitch stops at MITIGATE.
+func TestCertainCheckAloneNeverBans(t *testing.T) {
 	h := newHarness(t)
 	tp := h.player(h.tenant())
 	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
@@ -138,14 +151,10 @@ func TestCertainCheckBansAlone(t *testing.T) {
 	}
 	expect(t, "25", pitch(withClip("clip-pitch")), aA)
 	expect(t, "50", pitch(), aM)
-	expect(t, "75 (< BAN/2 = 78)", pitch())
-	fx := pitch() // acc 100 >= 78: BAN although S = 100 < BAN and only one family
-	expect(t, "100", fx, aB)
-	if sc := h.score(tp); sc.S >= ThresholdsFor(4).Ban || sc.FamiliesOver5 != 1 {
-		t.Fatalf("certain path should be the only reason: %+v", sc)
-	}
-	if fx.verdicts[0].cloudCheck {
-		t.Fatal("a local-only ban is not reputation eligible")
+	expect(t, "75", pitch())
+	expect(t, "100 >= BAN/2", pitch())
+	if sc := h.score(tp); sc.CertainAcc != 0 || sc.EnforcingS != 0 {
+		t.Fatalf("certain, not enforcing: %+v", sc)
 	}
 }
 
@@ -153,15 +162,13 @@ func TestBanNeedsCommittedClip(t *testing.T) {
 	h := newHarness(t)
 	tp := h.player(h.tenant())
 	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
-	for range 4 {
-		h.apply(tp.signal("protocol.pitch", 25, local()))
+	h.apply(tp.signal("movement.fly", 60, local()))
+	h.apply(tp.signal("movement.speed", 50, local()))
+	h.apply(tp.signal("protocol.abilities", 30, local()))
+	if fx := h.apply(tp.signal("killaura.noswing", 80)); slices.Contains(actions(fx), aB) {
+		t.Fatal("BAN without a clip")
 	}
-	for _, f := range []effects{h.apply(tp.signal("protocol.selfhit", 25, local()))} {
-		if slices.Contains(actions(f), aB) {
-			t.Fatal("BAN without a clip")
-		}
-	}
-	expect(t, "clip arrives", h.apply(tp.signal("protocol.pitch", 1, local(), withClip("c"))), aB)
+	expect(t, "clip arrives", h.apply(tp.signal("killaura.noswing", 1, withClip("c"))), aB)
 }
 
 func TestBanNeedsConfidence(t *testing.T) {
@@ -169,10 +176,10 @@ func TestBanNeedsConfidence(t *testing.T) {
 	tp := h.player(h.tenant())
 	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
 	// Low-confidence signals: C = 1 - 0.5^3 < 0.9 despite a huge score.
-	h.apply(tp.signal("killaura.hitbox", 80, withConf(0.5), withClip("c")))
-	h.apply(tp.signal("reach.distance", 80, withConf(0.5)))
-	fx := h.apply(tp.signal("velocity.vertical", 60, withConf(0.5)))
-	if sc := h.score(tp); sc.S < 156 || sc.C >= 0.9 || sc.C < 0.8 {
+	h.apply(tp.signal("killaura.noswing", 80, withConf(0.5), withClip("c")))
+	h.apply(tp.signal("movement.fly", 60, withConf(0.5), local()))
+	fx := h.apply(tp.signal("protocol.abilities", 30, withConf(0.5), local()))
+	if sc := h.score(tp); sc.EnforcingS < 156 || sc.EnforcingC >= 0.9 || sc.EnforcingC < 0.8 {
 		t.Fatalf("setup: %+v", sc)
 	}
 	if slices.Contains(actions(fx), aB) {
@@ -189,13 +196,13 @@ func TestStaleSignalsAlertAtMost(t *testing.T) {
 			h := newHarness(t)
 			tp := h.player(h.tenant())
 			h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
-			fx := h.apply(tp.signal("protocol.pitch", 200, local(), withClip("c"), mod))
+			fx := h.apply(tp.signal("killaura.noswing", 80, withClip("c"), mod))
 			expect(t, "stale", fx, aA)
 			if len(fx.outbound) != 0 {
 				t.Fatal("no watch request for stale signals")
 			}
 			// A fresh signal afterwards acts on the whole score.
-			expect(t, "fresh", h.apply(tp.signal("protocol.pitch", 1, local())), aM, aB)
+			expect(t, "fresh", h.apply(tp.signal("protocol.abilities", 30, local())), aM, aK)
 		})
 	}
 }
@@ -301,8 +308,9 @@ func TestDeterministicVerdictIDs(t *testing.T) {
 	h := newHarness(t)
 	tp := h.player(h.tenant())
 	var msgs []*stream.Msg
-	for _, e := range []*pb.SignalEnvelope{tp.marker(pb.SessionMarker_KIND_JOIN), tp.signal("killaura.hitbox", 50),
-		tp.signal("reach.distance", 60), tp.signal("killaura.noswing", 80, withClip("c"))} {
+	for _, e := range []*pb.SignalEnvelope{tp.marker(pb.SessionMarker_KIND_JOIN), tp.signal("killaura.noswing", 50),
+		tp.signal("movement.speed", 50, local()), tp.signal("movement.fly", 60, local()),
+		tp.signal("protocol.abilities", 30, local(), withClip("c"))} {
 		msgs = append(msgs, h.msg(e))
 	}
 	ids := func(p *partition) []string {
@@ -338,7 +346,7 @@ func TestRebuildRestoresScoresWithoutActions(t *testing.T) {
 	h := newHarness(t)
 	tp := h.player(h.tenant())
 	ctx := context.Background()
-	for _, e := range []*pb.SignalEnvelope{tp.marker(pb.SessionMarker_KIND_JOIN), tp.signal("killaura.hitbox", 30), tp.signal("aim.snap", 20)} {
+	for _, e := range []*pb.SignalEnvelope{tp.marker(pb.SessionMarker_KIND_JOIN), tp.signal("killaura.noswing", 30), tp.signal("movement.speed", 20, local())} {
 		if fx := h.p.apply(h.msg(e), false); len(fx.verdicts)+len(fx.outbound) > 0 {
 			t.Fatalf("rebuild produced effects: %+v", fx)
 		}
@@ -357,7 +365,7 @@ func TestRebuildRestoresScoresWithoutActions(t *testing.T) {
 	// Live again: no repeated ALERT (the ladder was rebuilt silently) nor MITIGATE (stored).
 	expect(t, "after rebuild", h.apply(tp.signal("aim.snap", 1)))
 	// The next threshold still fires.
-	expect(t, "kick", h.apply(tp.signal("reach.distance", 60)), aK)
+	expect(t, "kick", h.apply(tp.signal("movement.fly", 60, local())), aK)
 }
 
 func TestRouting(t *testing.T) {
@@ -371,9 +379,7 @@ func TestRouting(t *testing.T) {
 	// Offline (quit): a BAN looks for a connected server of the network, falling back to the newest
 	// signal's server.
 	h.apply(tp.marker(pb.SessionMarker_KIND_QUIT))
-	for range 4 {
-		fx = h.apply(tp.signal("protocol.pitch", 25, local(), withClip("c")))
-	}
+	fx = banSequence(h, tp)
 	ban := fx.verdicts[len(fx.verdicts)-1]
 	if ban.rec.Verdict.Action != aB || !ban.route.lookupNetwork || ban.route.network != "net-1" || ban.route.fallback != tp.server {
 		t.Fatalf("offline ban route %+v", ban.route)
@@ -388,9 +394,7 @@ func TestRouting(t *testing.T) {
 	h2 := newHarness(t)
 	tp2 := h2.player(h2.tenant())
 	tp2.network = ""
-	for range 4 {
-		fx = h2.apply(tp2.signal("protocol.pitch", 25, local(), withClip("c")))
-	}
+	banSequence(h2, tp2)
 	h2.apply(tp2.marker(pb.SessionMarker_KIND_QUIT))
 	other := *tp2
 	other.server, other.session = "11111111-2222-4333-8444-555555555555", identity.NewUUID().String()
@@ -641,7 +645,7 @@ func TestEvidenceShape(t *testing.T) {
 	if ev["leniency"].(float64) != 4 || ev["thresholds"].(map[string]any)["ban"].(float64) != 156 || len(sigs) != 4 {
 		t.Fatalf("evidence %v", ev)
 	}
-	if s := sigs[0].(map[string]any); s["category"] != "HEURISTICS" {
+	if s := sigs[0].(map[string]any); s["category"] != "MOVEMENT" {
 		t.Fatalf("signal category %v", s["category"])
 	}
 	if _, err := time.Parse(time.RFC3339, ev["session"].(map[string]any)["started_at"].(string)); err != nil {
@@ -679,59 +683,83 @@ func TestProxySessionsGetNoMitigation(t *testing.T) {
 	expect(t, "proxy join", h.apply(m))
 }
 
-// The live shadow BAN: block-interaction geometry alone (scaffold + dig, both experimental) reached
-// the KICK and BAN ladders. Experimental families stop at MITIGATE until a stable family joins.
-func TestExperimentalFamiliesAloneStopAtMitigate(t *testing.T) {
+// Record-only checks are published but never scored: no score, no verdict.
+func TestRecordOnlySignalsAreNotScored(t *testing.T) {
 	h := newHarness(t)
 	tp := h.player(h.tenant())
 	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
-	expect(t, "scaffold", h.apply(tp.signal("scaffold.ray", 60, withClip("clip-s"))), aA, aM)
-	expect(t, "dig: two experimental families, S 120 >= KICK", h.apply(tp.signal("dig.ray", 60)))
-	expect(t, "more dig: S >= BAN, still experimental only", h.apply(tp.signal("scaffold.cursor", 60)))
-	if sc := h.score(tp); sc.FamiliesOver5 != 2 || sc.StableOver5 != 0 || sc.S < ThresholdsFor(4).Ban {
+	for _, id := range []string{"dig.ray", "scaffold.cursor", "scaffold.ray", "velocity.vertical", "velocity.horizontal"} {
+		expect(t, id, h.apply(tp.signal(id, 100, withClip("clip-"+id))))
+	}
+	if sc := h.score(tp); sc.S != 0 || sc.EnforcingS != 0 {
+		t.Fatalf("record-only checks scored: %+v", sc)
+	}
+	if n, _ := h.sink.counts(); n != 5 {
+		t.Fatalf("record-only signals stored for analytics: %d, want 5", n)
+	}
+}
+
+// The committed clip a BAN needs must come from an enforcing check.
+func TestBanClipMustComeFromEnforcingCheck(t *testing.T) {
+	h := newHarness(t)
+	tp := h.player(h.tenant())
+	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
+	h.apply(tp.signal("movement.fly", 60, local()))
+	h.apply(tp.signal("movement.speed", 50, local()))
+	h.apply(tp.signal("protocol.abilities", 30, local()))
+	h.apply(tp.signal("killaura.noswing", 80))
+	if fx := h.apply(tp.signal("reach.distance", 10, withClip("clip-r"))); slices.Contains(actions(fx), aB) {
+		t.Fatal("BAN on a reach.distance clip")
+	}
+}
+
+// A KICK verdict shows the enforcing score and checks that earned it, not a stronger non-enforcing check.
+func TestKickVerdictNamesEnforcingChecks(t *testing.T) {
+	h := newHarness(t)
+	tp := h.player(h.tenant(func(s *stream.TenantSettings) { s.Leniency = 1 }))
+	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
+	h.apply(tp.signal("reach.distance", 80))
+	h.apply(tp.signal("movement.speed", 50, local()))
+	fx := h.apply(tp.signal("movement.fly", 60, local()))
+	var kick *pb.Verdict
+	for _, v := range fx.verdicts {
+		if v.rec.Verdict.Action == aK {
+			kick = v.rec.Verdict
+		}
+	}
+	if kick == nil {
+		t.Fatalf("no KICK: %v", actions(fx))
+	}
+	sc := h.score(tp)
+	if !slices.Equal(kick.Checks, []string{"movement.fly", "movement.speed"}) || kick.Score != round3(sc.EnforcingS) ||
+		kick.Category != pb.Category_CATEGORY_MOVEMENT || !strings.HasPrefix(kick.Reason, "Movement") {
+		t.Fatalf("KICK verdict %+v, enforcing score %v", kick, sc.EnforcingS)
+	}
+}
+
+// Enforcing checks alone reach KICK: movement.speed + movement.fly, two checks contributing >= 5. The
+// movement family caps at 80, so the KICK threshold is the strict leniency's.
+func TestEnforcingChecksReachKick(t *testing.T) {
+	h := newHarness(t)
+	tp := h.player(h.tenant(func(s *stream.TenantSettings) { s.Leniency = 1 }))
+	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
+	expect(t, "speed", h.apply(tp.signal("movement.speed", 50, local())), aA, aM)
+	expect(t, "fly", h.apply(tp.signal("movement.fly", 60, local())), aK)
+	if sc := h.score(tp); sc.EnforcingS < ThresholdsFor(1).Kick || sc.EnforcingOver5 != 2 {
+		t.Fatalf("score: %+v", sc)
+	}
+}
+
+// Combat checks that are not enforcing drive ALERT and MITIGATE but never KICK or BAN, however high.
+func TestNonEnforcingChecksStopAtMitigate(t *testing.T) {
+	h := newHarness(t)
+	tp := h.player(h.tenant())
+	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
+	expect(t, "reach", h.apply(tp.signal("reach.distance", 80, withClip("clip-r"))), aA, aM)
+	expect(t, "hitbox", h.apply(tp.signal("killaura.hitbox", 80)))
+	expect(t, "snap", h.apply(tp.signal("aim.snap", 50)))
+	h.apply(tp.signal("reach.distance", 80))
+	if sc := h.score(tp); sc.S < ThresholdsFor(4).Ban || sc.EnforcingS != 0 {
 		t.Fatalf("setup: %+v", sc)
 	}
-	expect(t, "a stable family corroborates", h.apply(tp.signal("aim.snap", 10)), aK, aB)
-}
-
-// The live would-have KICK: scaffold checks (experimental) with protocol.flood as the second family.
-// protocol.flood and protocol.cursor fire on legit players (lag, plugins, building mods), so they never
-// make a family stable: the experimental checks stop at MITIGATE until a corroborating check joins,
-// here protocol.slot in the same family.
-func TestNonCorroboratingChecksDoNotLiftExperimental(t *testing.T) {
-	h := newHarness(t)
-	tp := h.player(h.tenant())
-	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
-	expect(t, "scaffold", h.apply(tp.signal("scaffold.ray", 40, withClip("clip-s"))), aA, aM)
-	expect(t, "more scaffold", h.apply(tp.signal("scaffold.face", 40)))
-	expect(t, "flood: two families, S 100 >= KICK", h.apply(tp.signal("protocol.flood", 20, local())))
-	expect(t, "cursor", h.apply(tp.signal("protocol.cursor", 15, local())))
-	expect(t, "dig: S >= BAN", h.apply(tp.signal("dig.ray", 60)))
-	if sc := h.score(tp); sc.FamiliesOver5 != 3 || sc.StableOver5 != 0 || sc.S < ThresholdsFor(4).Ban || sc.C < banConfidence {
-		t.Fatalf("setup: %+v", sc)
-	}
-	expect(t, "a corroborating check", h.apply(tp.signal("protocol.slot", 10, local())), aK, aB)
-}
-
-// A stable, corroborating family still lifts experimental checks: killaura.multi (certain) with
-// scaffold reaches KICK through the ladder, then its own certain-check BAN.
-func TestCorroboratingCheckLiftsExperimental(t *testing.T) {
-	h := newHarness(t)
-	tp := h.player(h.tenant())
-	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
-	expect(t, "scaffold", h.apply(tp.signal("scaffold.ray", 60, withClip("clip-s"))), aA, aM)
-	expect(t, "multi: S 100, two families, one stable", h.apply(tp.signal("killaura.multi", 40)), aK)
-	expect(t, "multi acc 80 >= BAN/2: certain BAN", h.apply(tp.signal("killaura.multi", 40)), aB)
-}
-
-// Without experimental checks, non-corroborating checks count as a family like any other:
-// protocol.flood and protocol.cursor with killaura.hitbox are two families and KICK.
-func TestNonCorroboratingChecksWithoutExperimental(t *testing.T) {
-	h := newHarness(t)
-	tp := h.player(h.tenant())
-	h.apply(tp.marker(pb.SessionMarker_KIND_JOIN))
-	expect(t, "hitbox", h.apply(tp.signal("killaura.hitbox", 40)), aA, aM)
-	expect(t, "flood", h.apply(tp.signal("protocol.flood", 20, local())))
-	expect(t, "cursor", h.apply(tp.signal("protocol.cursor", 15, local())))
-	expect(t, "hitbox: S 115", h.apply(tp.signal("killaura.hitbox", 40)), aK)
 }

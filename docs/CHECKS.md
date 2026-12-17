@@ -541,55 +541,29 @@ ml 50. `Signal.points` carries the raw points of this table (severity-scaled whe
 confidence is applied separately by the verdict service (ARCHITECTURE 5.6). Variants: `protocol.slot`
 has `range` (10 points) and `redundant` (0 points).
 
-### 4.1 Experimental checks
+### 4.1 Record-only checks
 
-Experimental checks are not yet validated on live traffic: they count towards the score (ALERT, MITIGATE)
-but KICK and the BAN ladder also need a stable family (two families over 5 points, at least one of them over
-5 from stable checks: neither experimental nor non-corroborating, 4.2). The certain-check BAN path never
-uses them. The first live shadow run showed these firing on legit players (eye interpolation, plugins that
-rewrite velocity packets or hide pongs); they stay experimental until shadow data clears them:
+Record-only checks are published (clips, check-health digest) but never add score: the verdict service
+drops their signals before scoring. In the S16 shadow run (2026-12-03..17) they flagged about 1,100 players
+and only ~16% were banned for cheating, so they keep collecting tuning data until that improves.
 
-Experimental: `dig.speed`, `dig.ray`, `scaffold.face`, `scaffold.ray`, `scaffold.cursor`, `scaffold.reach`,
-`velocity.vertical`, `velocity.horizontal`, `latency.pingspoof`, `latency.blink`.
+Record-only: `dig.ray`, `scaffold.cursor`, `scaffold.ray`, `velocity.vertical`, `velocity.horizontal`.
+
+### 4.2 Enforcing checks
+
+Only enforcing checks can earn KICK or BAN: the thresholds are checked against the score and confidence of
+the enforcing checks alone (family caps applied), and at least two of them must contribute >= 5. Every
+other check counts towards ALERT and MITIGATE only. In the S16 shadow run (2026-12-03..17) these checks were
+84-100% precise against actual bans; the other combat checks were 28-64% precise. No `certain` check is
+enforcing, so the certain-check BAN path is off (`killaura.multi` was right on 2 of 6 would-be bans).
+
+Enforcing: `movement.speed`, `movement.fly`, `movement.step`, `movement.groundspoof`, `protocol.abilities`,
+`killaura.noswing`.
 
 The same table lives in code: `cloud/internal/checks/catalog.go` (authoritative for the cloud, includes
 local checks for scoring) and `plugin/paper/src/main/java/dev/pandascript/pandaeye/paper/check/CheckCatalog.java`
 (local checks only). A test on each side parses this table (`docs/CHECKS.md`, section 4) and asserts the
 code matches it.
-
-### 4.2 Non-corroborating checks
-
-Non-corroborating checks can fire on legitimate players through lag, packet batching, protocol translation
-or other plugins. They count towards the score and towards the two families of KICK and the BAN ladder, but
-a family is stable (4.1) only through its other checks, so they never lift experimental checks to KICK or
-BAN (a live shadow run had a would-have KICK from `scaffold.*` with `protocol.flood` as the stable family).
-A certain check is never non-corroborating, and the certain-check BAN path does not use stable families.
-The reasons:
-
-- `protocol.flood` (lag, plugins): a packet-rate rule. A server PLAYER_ROTATION raises the allowance of the
-  tick in which the server sent it, while the client's answering rotation arrives a round trip later, so
-  with latency, plugins that rotate players give excess ticks.
-- `protocol.cursor` (client mods): building mods encode data in the cursor (1.11), and builders are the
-  players the world-interaction checks flag.
-- `velocity.vertical`, `velocity.horizontal` (plugins): knockback plugins that rewrite velocity packets
-  make a legitimate player ignore or shorten the velocity PandaEye recorded.
-- `latency.pingspoof` (plugins): plugins that send their own keep-alives or hide pongs (OPERATIONS 11
-  item 14) change the keep-alive and pong round trips it compares.
-- `latency.blink` (lag, packet batching): a network stall followed by the queued packets arriving at once
-  is the blink pattern; only server stalls are excluded.
-
-Non-corroborating: `protocol.cursor`, `protocol.flood`, `velocity.vertical`, `velocity.horizontal`,
-`latency.pingspoof`, `latency.blink`.
-
-The other checks corroborate: they bound their own timing (round-trip windows for combat geometry, passive
-acknowledgement for server state, the network-delay floor of `timer.balance`, client ticks for movement,
-rotations, clicks and swings), or flag packets that neither vanilla clients, ViaVersion/ViaBackwards nor
-plugins send (`protocol.pitch`, `protocol.position`, `protocol.selfhit`, `protocol.slot`,
-`protocol.abilities`, `killaura.multi`). Clients before 1.21.2 that join through ViaVersion are judged with
-their version's geometry (2.1) and without the tick-based checks (section 0). `dig.*` and `scaffold.*` stay
-off this list until the cause of their live flags is known; as experimental checks they do not corroborate
-anyway. The stable non-corroborating checks are all in the protocol family, so a verdict without
-experimental checks that has two families over 5 always has a stable one.
 
 ## 5. Check-health digest
 

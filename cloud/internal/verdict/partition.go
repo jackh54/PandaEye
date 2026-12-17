@@ -39,11 +39,12 @@ const (
 
 // Drop reasons (pandaeye_dropped_total).
 const (
-	dropDecode    = "verdict_decode"
-	dropInvalid   = "verdict_invalid"
-	dropDuplicate = "verdict_duplicate"
-	dropErased    = "erased"
-	dropDisabled  = "verdict_check_disabled"
+	dropDecode     = "verdict_decode"
+	dropInvalid    = "verdict_invalid"
+	dropDuplicate  = "verdict_duplicate"
+	dropErased     = "erased"
+	dropDisabled   = "verdict_check_disabled"
+	dropRecordOnly = "verdict_record_only"
 )
 
 // env is what partitions need from the service; tests build it directly.
@@ -238,6 +239,14 @@ func (p *partition) applySignal(sig *pb.Signal, seq uint64, live bool) (fx effec
 		p.env.drop(dropDisabled)
 		return
 	}
+	if spec.RecordOnly {
+		// Still stored for analytics: re-measuring these checks against bans needs their signals.
+		if live {
+			p.env.signals.RecordSignal(sig)
+		}
+		p.env.drop(dropRecordOnly)
+		return
+	}
 	t := normalise(sig.EventTimeUs, o.ClockOffsetUs, sig.GatewayRecvUnixUs)
 	pl := p.playerFor(o.TenantId, pid, now)
 	pl.touch(sig.PlayerName, o)
@@ -354,15 +363,14 @@ func (p *partition) ladder(pl *player, sess *session, sc Score, th Thresholds, t
 		if sc.S >= th.Mitigate && sess.open && !sess.taken(pb.Action_ACTION_MITIGATE) {
 			out = append(out, pb.Action_ACTION_MITIGATE)
 		}
-		// KICK and the BAN ladder need two families, one of them stable (CHECKS.md 4.1, 4.2):
-		// experimental checks alone, or with non-corroborating ones, stop at MITIGATE.
-		corroborated := sc.FamiliesOver5 >= 2 && sc.StableOver5 >= 1
-		if sc.S >= th.Kick && sc.C >= kickConfidence && sess.open && corroborated && !sess.taken(pb.Action_ACTION_KICK) {
+		// KICK and BAN only count the enforcing checks (CHECKS.md 4.2) and need two of them
+		// contributing >= 5: every other check stops at MITIGATE.
+		if sc.EnforcingS >= th.Kick && sc.EnforcingC >= kickConfidence && sc.EnforcingOver5 >= 2 && sess.open && !sess.taken(pb.Action_ACTION_KICK) {
 			out = append(out, pb.Action_ACTION_KICK)
 		}
-		ladder := sc.S >= th.Ban && corroborated
+		ladder := sc.EnforcingS >= th.Ban && sc.EnforcingOver5 >= 2
 		certain := sc.CertainAcc >= th.Ban/2
-		if sc.C >= banConfidence && (ladder || certain) && hasClip(sc) && !sess.taken(pb.Action_ACTION_BAN) {
+		if sc.EnforcingC >= banConfidence && (ladder || certain) && hasClip(sc.enforcingOnly()) && !sess.taken(pb.Action_ACTION_BAN) {
 			out = append(out, pb.Action_ACTION_BAN)
 		}
 		return out
@@ -449,6 +457,9 @@ func (p *partition) buildVerdict(pl *player, sess *session, a pb.Action, sc Scor
 	tr trigger, now time.Time) *pendingVerdict {
 	tenant := pl.key.tenant
 	id := identity.VerdictID(tenant, pl.key.player, sess.id, int32(a), tr.seq)
+	if a == pb.Action_ACTION_KICK || a == pb.Action_ACTION_BAN {
+		sc = sc.enforcingOnly()
+	}
 	contributing := sc.Contributing()
 	ids := make([]string, len(contributing))
 	cloud := false

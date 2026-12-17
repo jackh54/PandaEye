@@ -165,6 +165,7 @@ type CheckContribution struct {
 	Confidence   float64
 	Count        int
 	Certain      bool
+	Enforcing    bool
 	Cloud        bool // computed by the cloud (not a forwarded local flag)
 	Clips        []string
 	FirstT       int64
@@ -182,12 +183,13 @@ type Score struct {
 	S float64 // sum over families of min(familyCap, sum over its checks of min(acc, cap))
 	C float64 // 1 - prod(1 - conf) over checks with acc >= 1
 
-	Checks        []CheckContribution  // checks with acc >= emptyAcc, strongest first
-	Families      []FamilyContribution // families with a contribution, strongest first
-	FamiliesOver5 int                  // families contributing >= 5
-	StableOver5   int                  // of those, families whose stable checks (CHECKS.md 4.1, 4.2) contribute >= 5
-	Dominant      pb.Category          // category with the largest contribution
-	CertainAcc    float64              // largest accumulator of a certain check
+	Checks         []CheckContribution  // checks with acc >= emptyAcc, strongest first
+	Families       []FamilyContribution // families with a contribution, strongest first
+	Dominant       pb.Category          // category with the largest contribution
+	CertainAcc     float64              // largest accumulator of a check that is both certain and enforcing
+	EnforcingS     float64              // S over the enforcing checks only (CHECKS.md 4.2)
+	EnforcingC     float64              // C over the enforcing checks only
+	EnforcingOver5 int                  // enforcing checks contributing >= 5
 }
 
 // Contributing returns the checks with acc >= 1 (they count for C, are listed in verdicts and
@@ -202,6 +204,37 @@ func (sc *Score) Contributing() []CheckContribution {
 	return out
 }
 
+// enforcingOnly is the score as KICK and BAN see it: only the enforcing checks, so the verdict's
+// score, reason, checks, clips and evidence name what earned the action.
+func (sc Score) enforcingOnly() Score {
+	out := Score{S: sc.EnforcingS, C: sc.EnforcingC, CertainAcc: sc.CertainAcc,
+		EnforcingS: sc.EnforcingS, EnforcingC: sc.EnforcingC, EnforcingOver5: sc.EnforcingOver5}
+	famSum := map[string]float64{}
+	catSum := map[pb.Category]float64{}
+	for _, c := range sc.Checks {
+		if c.Enforcing {
+			out.Checks = append(out.Checks, c)
+			famSum[c.Family] += c.Contribution
+			catSum[c.Category] += c.Contribution
+		}
+	}
+	for _, f := range sc.Families {
+		if v := min(f.Cap, famSum[f.Family]); v > 0 {
+			out.Families = append(out.Families, FamilyContribution{Family: f.Family, Cap: f.Cap, Contribution: v})
+		}
+	}
+	slices.SortStableFunc(out.Families, func(a, b FamilyContribution) int {
+		return cmp.Or(cmp.Compare(b.Contribution, a.Contribution), cmp.Compare(a.Family, b.Family))
+	})
+	best := 0.0
+	for _, c := range out.Checks { // strongest first, so ties keep the strongest check's category
+		if v := catSum[c.Category]; v > best {
+			best, out.Dominant = v, c.Category
+		}
+	}
+	return out
+}
+
 // snapshot computes the score. Sums run in check-id order so the result is deterministic.
 func (s *scoreState) snapshot() Score {
 	var sc Score
@@ -211,10 +244,10 @@ func (s *scoreState) snapshot() Score {
 	}
 	slices.Sort(ids)
 	famSum := map[string]float64{}
-	stableSum := map[string]float64{}
+	enforcingSum := map[string]float64{}
 	var famOrder []string
 	catSum := map[pb.Category]float64{}
-	notConf := 1.0
+	notConf, enforcingNotConf := 1.0, 1.0
 	for _, id := range ids {
 		c := s.checks[id]
 		contrib := min(c.acc, c.spec.Cap)
@@ -222,36 +255,38 @@ func (s *scoreState) snapshot() Score {
 			famOrder = append(famOrder, c.spec.Family)
 		}
 		famSum[c.spec.Family] += contrib
-		if !c.spec.Experimental && !c.spec.NonCorroborating {
-			stableSum[c.spec.Family] += contrib
+		if c.spec.Enforcing {
+			enforcingSum[c.spec.Family] += contrib
+			if contrib >= 5 {
+				sc.EnforcingOver5++
+			}
+			if c.acc >= 1 {
+				enforcingNotConf *= 1 - clamp01(c.conf)
+			}
+			if c.spec.Certain {
+				sc.CertainAcc = max(sc.CertainAcc, c.acc)
+			}
 		}
 		catSum[c.spec.Category] += contrib
 		if c.acc >= 1 {
 			notConf *= 1 - clamp01(c.conf)
 		}
-		if c.spec.Certain {
-			sc.CertainAcc = max(sc.CertainAcc, c.acc)
-		}
 		if c.acc >= emptyAcc {
 			sc.Checks = append(sc.Checks, CheckContribution{Check: id, Family: c.spec.Family, Category: c.spec.Category, Acc: c.acc,
-				Contribution: contrib, Cap: c.spec.Cap, Confidence: c.conf, Count: c.count, Certain: c.spec.Certain,
+				Contribution: contrib, Cap: c.spec.Cap, Confidence: c.conf, Count: c.count, Certain: c.spec.Certain, Enforcing: c.spec.Enforcing,
 				Cloud: c.spec.Where == checks.Cloud, Clips: c.clips, FirstT: c.firstT})
 		}
 	}
 	for _, f := range famOrder {
 		fc := FamilyContribution{Family: f, Cap: familyCap(f), Contribution: min(familyCap(f), famSum[f])}
 		sc.S += fc.Contribution
-		if fc.Contribution >= 5 {
-			sc.FamiliesOver5++
-			if min(familyCap(f), stableSum[f]) >= 5 {
-				sc.StableOver5++
-			}
-		}
+		sc.EnforcingS += min(familyCap(f), enforcingSum[f])
 		if fc.Contribution > 0 {
 			sc.Families = append(sc.Families, fc)
 		}
 	}
 	sc.C = 1 - notConf
+	sc.EnforcingC = 1 - enforcingNotConf
 	slices.SortStableFunc(sc.Checks, func(a, b CheckContribution) int {
 		return cmp.Or(cmp.Compare(b.Contribution, a.Contribution), cmp.Compare(a.Check, b.Check))
 	})

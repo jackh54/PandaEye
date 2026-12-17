@@ -157,6 +157,15 @@ func (l *live) publish(player []byte, e *pb.SignalEnvelope) {
 }
 
 // publishVerdicts stores a VerdictRecord or AckRecord on PE_VERDICTS.
+// publishBanSequence publishes enforcing signals that earn a BAN on the last one (see banSequence).
+func (l *live) publishBanSequence(tp *tplayer) {
+	l.t.Helper()
+	l.publish(tp.id.Bytes(), tp.signal("movement.fly", 60, local()))
+	l.publish(tp.id.Bytes(), tp.signal("movement.speed", 50, local()))
+	l.publish(tp.id.Bytes(), tp.signal("protocol.abilities", 30, local()))
+	l.publish(tp.id.Bytes(), tp.signal("killaura.noswing", 80, withClip("c")))
+}
+
 func (l *live) publishVerdicts(subject string, m proto.Message, msgID string) {
 	l.t.Helper()
 	data, err := proto.Marshal(m)
@@ -252,10 +261,10 @@ func TestServiceEndToEnd(t *testing.T) {
 	box := l.outbox(tenant, tp.server)
 	for _, e := range []*pb.SignalEnvelope{
 		tp.marker(pb.SessionMarker_KIND_JOIN),
-		tp.signal("killaura.hitbox", 20),
-		tp.signal("reach.distance", 20),
-		tp.signal("reach.distance", 60),
-		tp.signal("killaura.noswing", 80, withClip("clip-1")),
+		tp.signal("killaura.noswing", 22),
+		tp.signal("movement.speed", 18, local()),
+		tp.signal("killaura.noswing", 58),
+		tp.signal("movement.fly", 60, local(), withClip("clip-1")),
 	} {
 		l.publish(tp.id.Bytes(), e)
 	}
@@ -379,7 +388,7 @@ func TestRebuildAfterHandover(t *testing.T) {
 	tenant := l.tenant()
 	tp := l.player(tenant)
 	box := l.outbox(tenant, tp.server)
-	for _, e := range []*pb.SignalEnvelope{tp.marker(pb.SessionMarker_KIND_JOIN), tp.signal("killaura.hitbox", 30), tp.signal("aim.snap", 20)} {
+	for _, e := range []*pb.SignalEnvelope{tp.marker(pb.SessionMarker_KIND_JOIN), tp.signal("killaura.noswing", 30), tp.signal("movement.speed", 20, local())} {
 		l.publish(tp.id.Bytes(), e)
 	}
 	if got := actionsOf(box.verdicts(2)); !slices.Equal(got, []pb.Action{aA, aM}) {
@@ -393,7 +402,7 @@ func TestRebuildAfterHandover(t *testing.T) {
 
 	// A new owner rebuilds the partition: no actions are repeated, the score is restored.
 	startService(t, d, &recordingSink{}, &fakeNotifier{})
-	l.publish(tp.id.Bytes(), tp.signal("reach.distance", 60))
+	l.publish(tp.id.Bytes(), tp.signal("movement.fly", 60, local()))
 	vs := box.verdicts(1)
 	if vs[0].Action != aK {
 		t.Fatalf("after rebuild: %v", vs[0].Action)
@@ -419,9 +428,7 @@ func TestBanRouting(t *testing.T) {
 	otherBox := l.outbox(tenant, other)
 	l.publish(tp.id.Bytes(), tp.marker(pb.SessionMarker_KIND_JOIN))
 	l.publish(tp.id.Bytes(), tp.marker(pb.SessionMarker_KIND_QUIT))
-	for range 4 {
-		l.publish(tp.id.Bytes(), tp.signal("protocol.pitch", 25, local(), withClip("c")))
-	}
+	l.publishBanSequence(tp)
 	vs := otherBox.verdicts(1)
 	if vs[0].Action != aB {
 		t.Fatalf("network route got %v", vs[0].Action)
@@ -436,9 +443,7 @@ func TestBanRouting(t *testing.T) {
 	tp2.network = "net-2"
 	l.publish(tp2.id.Bytes(), tp2.marker(pb.SessionMarker_KIND_JOIN))
 	l.publish(tp2.id.Bytes(), tp2.marker(pb.SessionMarker_KIND_QUIT))
-	for range 4 {
-		l.publish(tp2.id.Bytes(), tp2.signal("protocol.pitch", 25, local(), withClip("c")))
-	}
+	l.publishBanSequence(tp2)
 	eventually(t, 10*time.Second, "offline ban", func() bool {
 		vs, _, err := l.d.Store.ListVerdicts(ctx, tenant, store.VerdictFilter{Action: aB, PlayerUUID: tp2.id.String()}, store.Page{})
 		return err == nil && len(vs) == 1 && vs[0].ServerID == tp2.server
@@ -467,9 +472,7 @@ func TestBanRoutingPrefersBackendsOverProxy(t *testing.T) {
 	l.publish(tp.id.Bytes(), px.marker(pb.SessionMarker_KIND_JOIN))
 	l.publish(tp.id.Bytes(), tp.marker(pb.SessionMarker_KIND_JOIN))
 	l.publish(tp.id.Bytes(), tp.marker(pb.SessionMarker_KIND_QUIT))
-	for range 4 {
-		l.publish(tp.id.Bytes(), tp.signal("protocol.pitch", 25, local(), withClip("c")))
-	}
+	l.publishBanSequence(tp)
 	if vs := backendBox.verdicts(1); vs[0].Action != aB {
 		t.Fatalf("backend got %v", vs[0].Action)
 	}
@@ -508,9 +511,7 @@ func TestLiveBanSkipsShadowServers(t *testing.T) {
 	l.publish(smp.id.Bytes(), smp.marker(pb.SessionMarker_KIND_JOIN))
 	l.publish(smp.id.Bytes(), smp.marker(pb.SessionMarker_KIND_QUIT))
 	l.publish(smp.id.Bytes(), lobby.marker(pb.SessionMarker_KIND_JOIN))
-	for range 4 {
-		l.publish(smp.id.Bytes(), smp.signal("protocol.pitch", 25, local(), withClip("c")))
-	}
+	l.publishBanSequence(smp)
 	if vs := smpBox.verdicts(1); vs[0].Action != aB || vs[0].Shadow {
 		t.Fatalf("SMP got %v (shadow %v)", vs[0].Action, vs[0].Shadow)
 	}

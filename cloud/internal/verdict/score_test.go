@@ -74,8 +74,8 @@ func TestCapsFamilyCapsAndConfidence(t *testing.T) {
 	if !near(sc.C, wantC) {
 		t.Fatalf("C = %v, want %v", sc.C, wantC)
 	}
-	if sc.FamiliesOver5 != 3 {
-		t.Fatalf("families >= 5: %d", sc.FamiliesOver5)
+	if sc.EnforcingS != 0 || sc.EnforcingC != 0 || sc.EnforcingOver5 != 0 || sc.CertainAcc != 0 {
+		t.Fatalf("no enforcing check fired: %+v", sc)
 	}
 	fam := map[string]FamilyContribution{}
 	for _, f := range sc.Families {
@@ -100,49 +100,31 @@ func TestCapsFamilyCapsAndConfidence(t *testing.T) {
 	}
 }
 
-// Non-corroborating checks add to their family but never make it stable (CHECKS.md 4.2): only the
-// family's other checks do.
-func TestStableFamiliesSkipNonCorroboratingChecks(t *testing.T) {
+// Only enforcing checks feed the KICK/BAN inputs (CHECKS.md 4.2); S and C still count every check.
+func TestEnforcingScoreCountsOnlyEnforcingChecks(t *testing.T) {
 	var s scoreState
 	t0 := int64(1_700_000_000_000_000)
 	s.advance(t0)
-	s.add(spec(t, "scaffold.ray"), 60, 0.85, "", t0)   // experimental
-	s.add(spec(t, "protocol.flood"), 20, 0.7, "", t0)  // non-corroborating
-	s.add(spec(t, "protocol.cursor"), 15, 0.6, "", t0) // non-corroborating
-	s.add(spec(t, "protocol.slot"), 4, 0.95, "", t0)
-	if sc := s.snapshot(); sc.FamiliesOver5 != 2 || sc.StableOver5 != 0 || !near(sc.S, 99) {
-		t.Fatalf("protocol 39 with 4 from a stable check: %+v", sc)
+	s.add(spec(t, "movement.speed"), 30, 0.75, "", t0)
+	s.add(spec(t, "movement.fly"), 70, 0.8, "", t0)     // cap 60; movement family caps 50+60 at 80
+	s.add(spec(t, "movement.noslow"), 40, 0.75, "", t0) // movement family, not enforcing
+	s.add(spec(t, "killaura.noswing"), 3, 0.9, "", t0)  // enforcing but under 5
+	s.add(spec(t, "reach.distance"), 60, 0.9, "", t0)   // not enforcing
+	sc := s.snapshot()
+	if !near(sc.S, 80+3+60) {
+		t.Fatalf("S = %v", sc.S)
 	}
-	s.add(spec(t, "protocol.slot"), 1, 0.95, "", t0)
-	if sc := s.snapshot(); sc.FamiliesOver5 != 2 || sc.StableOver5 != 1 {
-		t.Fatalf("protocol with 5 from a stable check: %+v", sc)
+	if !near(sc.EnforcingS, 80+3) {
+		t.Fatalf("EnforcingS = %v, want the movement cap (80) and 3", sc.EnforcingS)
 	}
-}
-
-// Every stable non-corroborating check shares the protocol family, so two families over 5 without
-// experimental checks always include a stable one: such verdicts KICK and BAN as they did before
-// non-corroborating checks existed.
-func TestTwoFamiliesWithoutExperimentalChecksAreCorroborated(t *testing.T) {
-	t0 := int64(1_700_000_000_000_000)
-	var stable []checks.Spec
-	for _, c := range checks.Catalog() {
-		if !c.Experimental {
-			stable = append(stable, c)
-		}
+	if sc.EnforcingOver5 != 2 {
+		t.Fatalf("EnforcingOver5 = %d", sc.EnforcingOver5)
 	}
-	for i, a := range stable {
-		for _, b := range stable[i+1:] {
-			if a.Family == b.Family {
-				continue
-			}
-			var s scoreState
-			s.advance(t0)
-			s.add(a, 5, a.Confidence, "", t0)
-			s.add(b, 5, b.Confidence, "", t0)
-			if sc := s.snapshot(); sc.FamiliesOver5 != 2 || sc.StableOver5 < 1 {
-				t.Errorf("%s + %s: %d families over 5, %d stable", a.ID, b.ID, sc.FamiliesOver5, sc.StableOver5)
-			}
-		}
+	if want := 1 - (1-0.75)*(1-0.8)*(1-0.9); !near(sc.EnforcingC, want) {
+		t.Fatalf("EnforcingC = %v, want %v", sc.EnforcingC, want)
+	}
+	if sc.CertainAcc != 0 {
+		t.Fatalf("CertainAcc = %v, no certain check is enforcing", sc.CertainAcc)
 	}
 }
 

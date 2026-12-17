@@ -733,11 +733,12 @@ internal/testkit           fake plugin client, event builders, helpers
     HEURISTICS/AUTO_CLICKER -> HIT_CANCEL + DAMAGE_REDUCE + VELOCITY_BOOST; MOVEMENT/TICK_SPEED -> SETBACK;
     WORLD_INTERACTION -> PLACE_CANCEL; others -> HIT_CANCEL. strength = clamp((S - MITIGATE)/(KICK - MITIGATE), 0.3, 1).
     A rejoin with a still-high score re-issues MITIGATE for the new session.
-  - KICK when S >= KICK, tenant `autokick`, C >= 0.8, session open, >= 2 families contributing >= 5 each,
-    one of them stable (>= 5 from checks that are neither experimental nor non-corroborating, CHECKS 4.1/4.2).
-  - BAN when tenant `autoban`, C >= 0.9, at least one committed clip among the contributing signals, and
-    either (S >= BAN and >= 2 families contributing >= 5 each, one of them stable) or (one `certain` check
-    with `acc_c >= BAN/2`, which suffices on its own even when its family cap keeps S below BAN).
+  - Signals of record-only checks are dropped before scoring (CHECKS 4.1). KICK and BAN use S and C over
+    the enforcing checks only (S_e, C_e; CHECKS 4.2).
+  - KICK when S_e >= KICK, tenant `autokick`, C_e >= 0.8, session open, >= 2 enforcing checks contributing >= 5.
+  - BAN when tenant `autoban`, C_e >= 0.9, at least one committed clip among the contributing signals, and
+    either (S_e >= BAN and >= 2 enforcing checks contributing >= 5) or (one `certain` and enforcing check
+    with `acc_c >= BAN/2`; no check is both today).
   - Never MITIGATE/KICK/BAN from signals whose `gateway_recv_unix_us` is more than 2 min older than the
     cloud clock (re-consumption) or whose normalised event time is older than 10 min (stale catch-up):
     those produce ALERT at most. Hot-loaded sessions count half until the session's plugin snapshot is

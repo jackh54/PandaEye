@@ -202,45 +202,20 @@ func docCheckList(t *testing.T, label string) map[string]bool {
 	return ids
 }
 
-func TestExperimentalListMatchesTheDoc(t *testing.T) {
-	doc := docCheckList(t, "Experimental: ")
+func TestRecordOnlyListMatchesTheDoc(t *testing.T) {
+	doc := docCheckList(t, "Record-only: ")
 	for _, s := range Catalog() {
-		if s.Experimental != doc[s.ID] {
-			t.Errorf("%s: experimental %v in code, %v in CHECKS.md 4.1", s.ID, s.Experimental, doc[s.ID])
+		if s.RecordOnly != doc[s.ID] {
+			t.Errorf("%s: record-only %v in code, %v in CHECKS.md 4.1", s.ID, s.RecordOnly, doc[s.ID])
 		}
 	}
 }
 
-func TestNonCorroboratingListMatchesTheDoc(t *testing.T) {
-	doc := docCheckList(t, "Non-corroborating: ")
+func TestEnforcingListMatchesTheDoc(t *testing.T) {
+	doc := docCheckList(t, "Enforcing: ")
 	for _, s := range Catalog() {
-		if s.NonCorroborating != doc[s.ID] {
-			t.Errorf("%s: non-corroborating %v in code, %v in CHECKS.md 4.2", s.ID, s.NonCorroborating, doc[s.ID])
-		}
-	}
-	// Each one has its reason: a bullet of 4.2 that names it before the colon.
-	text := readChecksDoc(t)
-	i := strings.Index(text, "### 4.2 ")
-	if i < 0 {
-		t.Fatal("CHECKS.md has no section 4.2")
-	}
-	section := text[i+1:]
-	if j := strings.Index(section, "\n#"); j >= 0 {
-		section = section[:j]
-	}
-	reasons := map[string]bool{}
-	for _, l := range strings.Split(section, "\n") {
-		subject, _, ok := strings.Cut(l, ": ")
-		if !ok || !strings.HasPrefix(subject, "- ") {
-			continue
-		}
-		for _, f := range quoted(subject) {
-			reasons[f] = true
-		}
-	}
-	for id := range doc {
-		if !reasons[id] {
-			t.Errorf("%s: no reason in CHECKS.md 4.2", id)
+		if s.Enforcing != doc[s.ID] {
+			t.Errorf("%s: enforcing %v in code, %v in CHECKS.md 4.2", s.ID, s.Enforcing, doc[s.ID])
 		}
 	}
 }

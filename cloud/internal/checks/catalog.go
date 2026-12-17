@@ -32,15 +32,13 @@ type Spec struct {
 	HalfLife      time.Duration
 	Cap           float64 // max contribution of the check's accumulator
 	Certain       bool    // may justify a BAN alone (ARCHITECTURE 5.6)
-	// Experimental checks are not yet validated on live traffic: they count towards the score (ALERT,
-	// MITIGATE) but KICK and BAN also need a stable family (CHECKS.md 4.1).
-	Experimental bool
-	// NonCorroborating checks can fire on legit players through lag, packet batching, protocol
-	// translation or plugins: they count towards the score and its families, but a family is only
-	// stable through its other checks (CHECKS.md 4.2).
-	NonCorroborating bool
-	EnabledDefault   bool // autoclicker.cps is off by default
-	Variants         []string
+	// RecordOnly checks are published for clips and the digest but never scored (CHECKS.md 4.1).
+	RecordOnly bool
+	// Enforcing checks are the only ones that can earn KICK or BAN (measured on live shadow data
+	// against bans, CHECKS.md 4.2).
+	Enforcing      bool
+	EnabledDefault bool // autoclicker.cps is off by default
+	Variants       []string
 }
 
 func spec(id string, cat pb.Category, where Where, conf, maxConf float64, halfLifeS int, cap float64, certain bool) Spec {
@@ -109,35 +107,29 @@ var catalog = func() []Spec {
 		case "protocol.slot":
 			s[i].Variants = []string{"range", "redundant"} // redundant scores 0 points
 		}
-		s[i].Experimental = experimental[s[i].ID]
-		if s[i].Experimental && s[i].Certain {
-			panic("checks: a certain check cannot be experimental: " + s[i].ID)
+		s[i].RecordOnly = recordOnly[s[i].ID]
+		if s[i].RecordOnly && s[i].Certain {
+			panic("checks: a certain check cannot be record-only: " + s[i].ID)
 		}
-		s[i].NonCorroborating = nonCorroborating[s[i].ID]
-		if s[i].NonCorroborating && s[i].Certain {
-			panic("checks: a certain check cannot be non-corroborating: " + s[i].ID)
+		s[i].Enforcing = enforcing[s[i].ID]
+		if s[i].RecordOnly && s[i].Enforcing {
+			panic("checks: a record-only check cannot be enforcing: " + s[i].ID)
 		}
 	}
 	return s
 }()
 
-// experimental lists the checks of CHECKS.md 4.1. The first live shadow run showed block-interaction
-// geometry, velocity and ping checks firing on legit players (eye interpolation, plugins that rewrite
-// velocity packets or hide pongs); they stay experimental until shadow data clears them.
-var experimental = map[string]bool{
-	"dig.speed": true, "dig.ray": true,
-	"scaffold.face": true, "scaffold.ray": true, "scaffold.cursor": true, "scaffold.reach": true,
+// recordOnly lists the checks of CHECKS.md 4.1. On 15 days of live shadow data they flagged about 1,100
+// players and only ~16% were cheaters, so they publish signals (clips, digest) without adding score.
+var recordOnly = map[string]bool{
+	"dig.ray": true, "scaffold.cursor": true, "scaffold.ray": true,
 	"velocity.vertical": true, "velocity.horizontal": true,
-	"latency.pingspoof": true, "latency.blink": true,
 }
 
-// nonCorroborating lists the checks of CHECKS.md 4.2. A live would-have KICK came from experimental
-// scaffold checks plus protocol.flood, a packet-rate check that lag trips: checks that lag, packet
-// batching, protocol translation or plugins can trigger without cheating never make a family stable.
-var nonCorroborating = map[string]bool{
-	"protocol.cursor": true, "protocol.flood": true,
-	"velocity.vertical": true, "velocity.horizontal": true,
-	"latency.pingspoof": true, "latency.blink": true,
+// enforcing lists the checks of CHECKS.md 4.2, the only ones that were 84-100% precise against bans.
+var enforcing = map[string]bool{
+	"movement.speed": true, "movement.fly": true, "movement.step": true, "movement.groundspoof": true,
+	"protocol.abilities": true, "killaura.noswing": true,
 }
 
 // familyCaps caps the sum of a family's check contributions (CHECKS.md section 4).

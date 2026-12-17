@@ -15,9 +15,9 @@ clients; aliases are given where they differ.
   checks and every tick-based check to tick clients.
 - **Max alone (L4)**: the highest action the module's checks can reach on their own at the default
   leniency 4 (thresholds x1.3: ALERT 19.5, MITIGATE 39, KICK 91, BAN 156), from the check and family caps
-  of CHECKS.md section 4. KICK always needs two families contributing >= 5 each, one of them stable
-  (CHECKS 4.1, 4.2); BAN needs those two families or one `certain` check with `acc >= BAN/2`
-  (ARCHITECTURE 5.6), plus confidence and clip conditions. A verdict above ALERT therefore usually comes
+  of CHECKS.md section 4. KICK and BAN only count the enforcing checks (CHECKS 4.2), and need two of them
+  contributing >= 5 each (ARCHITECTURE 5.6), plus confidence and clip conditions; record-only checks
+  (CHECKS 4.1) add no score. A verdict above ALERT therefore usually comes
   from a combination of modules, which is how cheat clients are normally used.
 
 ### 1.1 Older clients (ViaVersion)
