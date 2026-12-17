@@ -44,6 +44,7 @@ func Run(t *testing.T, open Opener) {
 		{"ProbeStats", testProbeStats},
 		{"Audit", testAudit},
 		{"Erasure", testErasure},
+		{"Review", testReview},
 		{"Meta", testMeta},
 		{"Retention", testRetention},
 		{"ConcurrentWrites", testConcurrentWrites},
@@ -1122,11 +1123,14 @@ func testErasure(t *testing.T, s store.Store) {
 	_, _, err = s.RecordModerationLabel(ctx, moderation(b, "1", store.ModerationBanAdded, player, t0))
 	check(t, err)
 
+	check(t, s.UpsertReviewSkip(ctx, store.ReviewSkip{TenantID: a, PlayerUUID: player, SkippedBy: "u", Until: t0.Add(time.Hour)}))
+	check(t, s.UpsertReviewSkip(ctx, store.ReviewSkip{TenantID: b, PlayerUUID: player, SkippedBy: "u", Until: t0.Add(time.Hour)}))
+
 	check(t, s.BeginErasure(ctx, a, player, t0))
 	counts, err := s.EraseSubject(ctx, a, player)
 	check(t, err)
 	want := map[string]int64{"players": 1, "player_names": 1, "clips": 2, "verdicts": 2, "verdicts_minimised": 1, "bans": 1, "appeals": 1, "labels": 1, "reputation_contrib": 1,
-		"moderation_labels": 1}
+		"moderation_labels": 1, "review_skips": 1}
 	for k, n := range want {
 		if counts[k] != n {
 			t.Errorf("counts[%s] = %d, want %d (all: %v)", k, counts[k], n, counts)
@@ -1292,5 +1296,78 @@ func testConcurrentWrites(t *testing.T, s store.Store) {
 	}
 	if days, _ := s.ListUsage(ctx, a, t0); len(days) != 1 || days[0].PeakPlayers != 31 {
 		t.Fatalf("max-upsert under concurrency: %+v", days)
+	}
+}
+
+func testReview(t *testing.T, s store.Store) {
+	a, b := newTenant(t, s, "A"), newTenant(t, s, "B")
+	srv := uuid()
+	now := t0.Add(40 * 24 * time.Hour)
+	add := func(tenant, player string, action pb.Action, age time.Duration) *store.Verdict {
+		v := verdict(tenant, srv, player, action, now.Add(-age))
+		_, err := s.UpsertVerdict(ctx, v)
+		check(t, err)
+		return v
+	}
+	ids := func(vs []store.Verdict) map[string]bool {
+		out := map[string]bool{}
+		for _, v := range vs {
+			out[v.ID] = true
+		}
+		return out
+	}
+	plain, skipped, decided, staleDecision := uuid(), uuid(), uuid(), uuid()
+	open := add(a, plain, pb.Action_ACTION_ALERT, time.Hour)
+	newer := add(a, plain, pb.Action_ACTION_KICK, time.Minute)
+	oldV := add(a, plain, pb.Action_ACTION_ALERT, 7*24*time.Hour+time.Minute)
+	unban := add(a, plain, pb.Action_ACTION_UNBAN, time.Minute)
+	unmitigate := add(a, plain, pb.Action_ACTION_UNMITIGATE, time.Minute)
+	skippedV := add(a, skipped, pb.Action_ACTION_ALERT, time.Hour)
+	decidedOpen := add(a, decided, pb.Action_ACTION_ALERT, time.Hour)
+	decidedV := add(a, decided, pb.Action_ACTION_ALERT, 2*time.Hour)
+	check(t, s.DecideVerdict(ctx, a, decidedV.ID, store.StatusConfirmed, store.DecidedByStaff))
+	staleOpen := add(a, staleDecision, pb.Action_ACTION_ALERT, time.Hour)
+	staleDecided := add(a, staleDecision, pb.Action_ACTION_ALERT, 31*24*time.Hour)
+	other := add(b, plain, pb.Action_ACTION_ALERT, time.Hour)
+	expiredV := add(a, uuid(), pb.Action_ACTION_ALERT, time.Hour)
+	check(t, s.SetVerdictStatus(ctx, a, expiredV.ID, store.StatusExpired))
+	check(t, s.DecideVerdict(ctx, a, staleDecided.ID, store.StatusConfirmed, store.DecidedByStaff))
+
+	check(t, s.UpsertReviewSkip(ctx, store.ReviewSkip{TenantID: a, PlayerUUID: skipped, SkippedBy: "u", Until: now.Add(time.Hour), CreatedAt: now}))
+	got, err := s.ReviewCandidates(ctx, a, now)
+	check(t, err)
+	in := ids(got)
+	for name, v := range map[string]*store.Verdict{"open": open, "newer": newer, "player with an old staff decision": staleOpen} {
+		if !in[v.ID] {
+			t.Errorf("%s missing from candidates", name)
+		}
+	}
+	for name, v := range map[string]*store.Verdict{"older than 7 days": oldV, "unban": unban, "unmitigate": unmitigate, "skipped player": skippedV,
+		"staff-decided player": decidedOpen, "decided verdict": decidedV, "expired": expiredV, "other tenant": other} {
+		if in[v.ID] {
+			t.Errorf("%s is a candidate", name)
+		}
+	}
+	if len(got) < 2 || got[0].ID != newer.ID {
+		t.Errorf("candidates not newest first: %d", len(got))
+	}
+
+	// A skip is replaced by the player's next one and ends at its until.
+	check(t, s.UpsertReviewSkip(ctx, store.ReviewSkip{TenantID: a, PlayerUUID: skipped, SkippedBy: "v", Note: "n", Until: now.Add(-time.Second), CreatedAt: now}))
+	got, err = s.ReviewCandidates(ctx, a, now)
+	check(t, err)
+	if !ids(got)[skippedV.ID] {
+		t.Error("player whose skip ended is not a candidate")
+	}
+
+	counts, err := s.CountPlayerVerdicts(ctx, a, []string{plain, uuid()}, now)
+	check(t, err)
+	if len(counts) != 1 || counts[plain] != 4 {
+		t.Errorf("counts %v, want 4 for the player (old verdict excluded, corrective included)", counts)
+	}
+	counts, err = s.CountPlayerVerdicts(ctx, a, nil, now)
+	check(t, err)
+	if len(counts) != 0 {
+		t.Errorf("counts of no players: %v", counts)
 	}
 }

@@ -45,6 +45,7 @@ type Store interface {
 	MetaStore
 	APIStore
 	VerdictExtraStore
+	ReviewStore
 
 	// Ping checks the database connection.
 	Ping(ctx context.Context) error

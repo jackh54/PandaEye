@@ -319,6 +319,8 @@ func (s *Service) routes() http.Handler {
 	h("GET /api/v1/verdicts/{id}", accRead, s.handleGetVerdict)
 	h("POST /api/v1/verdicts/{id}/confirm", accStaffVerdict, s.handleConfirm)
 	h("POST /api/v1/verdicts/{id}/overturn", accStaffVerdict, s.handleOverturn)
+	h("GET /api/v1/review/queue", accRead, s.handleReviewQueue)
+	h("POST /api/v1/review/skip", accStaffVerdict, s.handleReviewSkip)
 	h("GET /api/v1/clips/{id}", accRead, s.handleClip)
 
 	h("GET /api/v1/players", accRead, s.handleListPlayers)

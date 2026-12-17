@@ -41,6 +41,7 @@ func (s *Store) EraseSubject(ctx context.Context, tenantID, player string) (map[
 			{"labels", `DELETE FROM labels WHERE tenant_id = ? AND player_uuid = ?`},
 			{"moderation_labels", `DELETE FROM moderation_labels WHERE tenant_id = ? AND player_uuid = ?`},
 			{"reputation_contrib", `DELETE FROM reputation_contrib WHERE tenant_id = ? AND player_uuid = ?`},
+			{"review_skips", `DELETE FROM review_skips WHERE tenant_id = ? AND player_uuid = ?`},
 		}
 		for _, st := range steps {
 			if err := del(st.table, st.q, tenantID, player); err != nil {

@@ -37,6 +37,8 @@ tested against it.
 | `GET /api/v1/verdicts/{id}` | | `verdict` + `evidence` |
 | `POST /api/v1/verdicts/{id}/confirm` | `{note?}` | the verdict |
 | `POST /api/v1/verdicts/{id}/overturn` | `{note?}` | the verdict (status `overturned`) |
+| `GET /api/v1/review/queue` | `limit` (1..50, default 10) | `{items: [{verdict, combat_checks: [check id], player_verdicts_7d}]}`; `verdict` has the shape of the items of `GET /api/v1/verdicts` |
+| `POST /api/v1/review/skip` | `{player, days? (1..30, default 7), note?}` (staff) | 204; hides the player from the queue for `days`; audited as `review.skip` |
 | `GET /api/v1/clips/{id}` | | ClipData as protojson: `{player, player_name?, start_us, end_us, events: [{player, time_us, tick, <oneof field name>: {...}}]}` |
 | `GET /api/v1/players` | `name, limit, cursor` | `{players: [{uuid, last_name, first_seen_at, last_seen_at, last_server_id}], next_cursor}` |
 | `GET /api/v1/players/{uuid}` | | `{uuid, last_name, first_seen_at, last_seen_at, last_server_id, names: [{name, seen_at}], brand?, client_version?, verdicts: [verdict], bans: [ban], reputation?: {risk, networks_flagged, confirmed_bans}}` |
@@ -65,6 +67,13 @@ score, confidence, reason, checks: [string], shadow, status, decided_by, superse
 acked_at, executed, ack_note, clip_ids: [string], mitigations: [string], strength}`; `decided_by` is who confirmed
 or overturned it: `""` (nobody), `"staff"` (dashboard or API key) or `"litebans"` (a LiteBans ban or wrongful
 unban, which never replaces a staff decision).
+
+The review queue lists players staff should label (`confirm` or `overturn`) next. It takes the tenant's open,
+non-corrective verdicts of the last 7 days that include a combat check (`aim.*`, `killaura.*`, `reach.*` or
+`autoclicker.*`, whatever the verdict's own `category`), and leaves out players with a staff-decided verdict
+created in the last 30 days or a skip that has not ended. Each player appears once, with their highest-scoring
+verdict (the newest on a tie), and players are ordered by that score. `player_verdicts_7d` counts all the
+player's verdicts of the last 7 days. The queue reads at most the 5000 newest candidate verdicts.
 
 `agreement` = `{cheat_bans, players, flagged_before: {alert, mitigate, kick, ban}, not_flagged, median_lead_time_s
 (null without flagged players), would_kick_or_ban, would_kick_or_ban_banned, overturns, verdicts_overturned}`

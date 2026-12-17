@@ -10,7 +10,7 @@ type ErasureStore interface {
 	// BeginErasure records (or restarts) the erasure job for player.
 	BeginErasure(ctx context.Context, tenantID, player string, at time.Time) error
 	// EraseSubject deletes the player's rows in one transaction: players, player_names, appeals,
-	// labels, reputation_contrib, inactive bans and their verdicts, clips owned by the player or
+	// labels, reputation_contrib, review_skips, inactive bans and their verdicts, clips owned by the player or
 	// showing it as a subject. Verdicts of active bans are kept minimal (id, uuid, action, checks,
 	// score, times; name, reason, evidence, clips and payload cleared) until unbanned. It returns
 	// deleted row counts by table ("verdicts_minimised" for kept verdicts).
